@@ -11,13 +11,13 @@ password: use it on your home network and close it when done.
 .EXAMPLE
 .\send-to-x3.ps1 -App
 .EXAMPLE
-.\send-to-x3.ps1 -Firmware .\firmware.bin -Reader 192.168.1.50
+.\send-to-x3.ps1 -Firmware .\firmware\x3-home.bin -Reader 192.168.1.50
 #>
 [CmdletBinding()]
 param(
   [string[]]$Book,                       # files or wildcards, to /Books
   [switch]$App,                          # build\app.bin and its manifest, to /plugins/x3-home
-  [string]$Firmware,                     # to /firmware.bin; the install is confirmed on the reader
+  [string[]]$Firmware,                   # to the top of the card; the install is confirmed on the reader
   [string]$Reader = 'crosspoint.local',  # the address File Transfer shows
   [switch]$Overwrite                     # replace books that are already there
 )
@@ -93,10 +93,8 @@ try {
     $appFiles = @('app.bin', 'manifest.json' | ForEach-Object { Join-Path $PSScriptRoot "build\$_" })
     foreach ($f in $appFiles) { if (-not (Test-Path -LiteralPath $f)) { throw "$f is missing. Run build.sh first." } }
   }
-  if ($Firmware) {
-    $Firmware = (Resolve-Path -LiteralPath $Firmware).ProviderPath
-    Test-Firmware $Firmware
-  }
+  $images = @($Firmware | Where-Object { $_ } | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
+  foreach ($image in $images) { Test-Firmware $image }
 
   $client.Timeout = [TimeSpan]::FromMinutes(20)
   try { $status = (Invoke-Reader 'GET' '/api/status').Text | ConvertFrom-Json } catch { $status = $null }
@@ -104,7 +102,7 @@ try {
     throw "No reader at $Reader. Open File Transfer > Join Network on it, or pass the address it shows with -Reader."
   }
   Write-Host "Reader: $($status.device), CrossPoint $($status.version)"
-  if ($Firmware -and $status.device -ne 'X3') { throw "That reader is a $($status.device), not an X3. Firmware not sent." }
+  if ($images -and $status.device -ne 'X3') { throw "That reader is a $($status.device), not an X3. Firmware not sent." }
 
   if ($books) { Add-Folder '/' 'Books' }
   foreach ($b in $books) {
@@ -117,9 +115,9 @@ try {
     foreach ($f in $appFiles) { Send-File $f '/plugins/x3-home' (Split-Path $f -Leaf) $true }
     Write-Host 'Leave File Transfer on the reader to load the new home screen.'
   }
-  if ($Firmware) {
-    Send-File $Firmware '/' 'firmware.bin' $true
-    Write-Host 'To install it, choose the SD card firmware update in Settings on the reader.'
+  if ($images) {
+    foreach ($image in $images) { Send-File $image '/' (Split-Path $image -Leaf) $true }
+    Write-Host 'To install it, open Settings > System > SD Card Firmware Update on the reader.'
   }
 } catch {
   $failed++

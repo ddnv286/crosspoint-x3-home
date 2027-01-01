@@ -122,11 +122,18 @@ class SenderTest(unittest.TestCase):
         want = {"/plugins/x3-home/" + n: (ROOT / "build" / n).read_bytes() for n in ("app.bin", "manifest.json")}
         self.assertEqual(self.reader.files, want)
 
-    def test_firmware_replaces_firmware_bin(self):
-        self.reader.files = {"/firmware.bin": b"old"}
-        code, out = self.send("-Firmware " + self.file("x3-home.bin", FIRMWARE))
+    def test_firmware_files_keep_their_names(self):
+        # The reader's confirm screen shows only the file name.
+        self.reader.files = {"/x3-home.bin": b"old"}
+        files = self.file("x3-home.bin", FIRMWARE), self.file("crosspoint-2.1.0-x3-x4.bin", FIRMWARE + b"2")
+        code, out = self.send("-Firmware %s,%s" % files)
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.reader.files, {"/firmware.bin": FIRMWARE})
+        self.assertEqual(self.reader.files, {"/x3-home.bin": FIRMWARE, "/crosspoint-2.1.0-x3-x4.bin": FIRMWARE + b"2"})
+
+    def test_one_bad_firmware_stops_the_good_one(self):
+        code, out = self.send("-Firmware %s,%s" % (self.file("ok.bin", FIRMWARE), self.file("bad.bin", b"no")))
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.reader.files, {})
 
     def test_wrong_firmware_is_not_sent(self):
         other_chip = FIRMWARE[:12] + bytes([9]) + FIRMWARE[13:]
