@@ -9,11 +9,13 @@ import json, os, sys
 
 NOW = int(os.environ["DESSEN_NOW"])
 DOC = {"Piranesi": "a" * 32, "Dune": "b" * 32, "The Left Hand of Darkness": "c" * 32}
+VI = "aa" + "Đường về nhà " * 9  # byte 80 falls inside a letter
+DOC[VI] = "d" * 32
 
 
 def session(title, days_ago, minutes, back=0):
     return json.dumps({"doc": DOC[title], "start": NOW - days_ago * 86400 - back, "secs": minutes * 60, "tz": 0,
-                       "from": 1000, "to": 1500, "title": title, "path": "/Books/x.epub"}, separators=(",", ":"))
+                       "from": 1000, "to": 1500, "title": title, "path": "/Books/x.epub"}, separators=(",", ":"), ensure_ascii=False)
 
 
 case, root = sys.argv[1], sys.argv[2]
@@ -22,6 +24,7 @@ shelf = {
     "nocover": "/Books/piranesi.epub\tPiranesi\tSusanna Clarke\t57\n",
     "long": "/Books/long.epub\tThe Strange and Wonderful History of an Extraordinarily Long Title That Never Seems to End, Volume II\t"
             "A Writer with a Remarkably Long Name and a Second Author\t3\n",
+    "vititle": f"/Books/vi.epub\t{VI}\tNguyễn Nhật Ánh\t57\n",
     "empty": "", "nohistory": "/Books/piranesi.epub\tPiranesi\tSusanna Clarke\t0\n",
 }[case]
 lines = []
@@ -31,9 +34,11 @@ if case not in ("empty", "nohistory"):
               session("Piranesi", 3, 23), session("Piranesi", 2, 90), "not json", "x" * 3000,
               session("Piranesi", 1, 45), session("Piranesi", 0, 20, 7200), session("Piranesi", 0, 12),
               session("Piranesi", -3, 99)]  # the last is dated in the future: ignored
+if case == "vititle":
+    lines = [session(VI, 0, 30)]
 os.makedirs(os.path.join(root, ".dessen"), exist_ok=True)
 os.makedirs(os.path.join(root, ".crosspoint"), exist_ok=True)
-open(os.path.join(root, ".dessen", "shelf.tsv"), "w").write(shelf)
+open(os.path.join(root, ".dessen", "shelf.tsv"), "w", encoding="utf-8").write(shelf)
 if lines:
-    with open(os.path.join(root, ".crosspoint", "reading_sessions.jsonl"), "w") as f:
+    with open(os.path.join(root, ".crosspoint", "reading_sessions.jsonl"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n" + session("Dune", 0, 166))  # unfinished last line: ignored

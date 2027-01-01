@@ -155,6 +155,22 @@ then to the charts.
 | It doesn't start | Unplug the cable and try Recovery Mode (step 4). If that opens, install `crosspoint-2.1.0-x3-x4.bin`. |
 | A blank screen and no Recovery Mode | Charge it for an hour and try again. If it still doesn't open, stop and tell me. |
 
+## Installing a later build
+
+You don't take the card out for this.
+
+1. On the reader, open **Truyền tệp** (*File Transfer*; the **Transfer** or **Truyền** icon on the new home) and join
+   your network.
+2. On the PC, send the home app and the new firmware. For the English and Vietnamese build:
+
+```powershell
+& "C:\Users\vinhddn\Documents\PersonalProjects\Crosspoint\x3-home-app\send-to-x3.ps1" -App -Firmware "C:\Users\vinhddn\Documents\PersonalProjects\Crosspoint\x3-home-app\firmware\x3-home-en-vi.bin"
+```
+
+3. Do step 5 with the new file name, then check the version: this build is **2.1.0-rc+x3home2**.
+
+Leave the older `.bin` files on the card. They are your way back.
+
 ## Going back to official CrossPoint
 
 Do step 5 again, but select **`crosspoint-2.1.0-x3-x4.bin`**. Keep that file on the card.

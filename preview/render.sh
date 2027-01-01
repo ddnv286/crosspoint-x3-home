@@ -13,9 +13,16 @@ shot() { # name case keys [cover]
 shot 1-home normal '' c & shot 2-transfer-focused normal nnnn c & shot 3-charts normal nnnnnn c & shot 4-more-charts normal nnnnnnn c &
 shot 5-no-cover nocover '' & shot 6-long-title long '' c & shot 7-no-books empty '' & shot 8-no-history nohistory '' c & shot 9-long-no-cover long '' &
 wait
+export DESSEN_LOCALE=VI
+shot vi-1-home normal nn c & shot vi-2-charts normal nnnnnn c & shot vi-3-more-charts normal nnnnnnn c & shot vi-4-no-books empty '' & shot vi-5-title vititle '' &
+wait
 "$PY" - <<'P'
 import glob
 from PIL import Image
+vi = [Image.open(f).convert("L") for f in sorted(glob.glob("build/preview/vi-*.png"))]
+row = Image.new("L", (sum(i.width + 24 for i in vi) + 24, 792 + 48), 150)
+for i, im in enumerate(vi): row.paste(im, (24 + i * (im.width + 24), 24))
+row.resize((row.width * 2 // 3, row.height * 2 // 3), Image.LANCZOS).save("build/preview/sheet-vi.png")
 fs = sorted(glob.glob("build/preview/[0-9]*.png")); ims = [Image.open(f).convert("L") for f in fs]
 w, h, m = 528, 792, 24
 sheet = Image.new("L", (5 * (w + m) + m, 2 * (h + m) + m), 150)

@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -46,9 +47,23 @@ const WIDGETS: usize = 6;
 const STATUS_Y: i32 = 10; // top of the clock / battery line
 // The height the firmware keeps ready without PSRAM: CrosspointServices::HOME_COVER_HEIGHT.
 const COVER_H: i32 = 360;
-// Launcher icons, in TILES order: label, open_home destination (DSN_HOME_*).
-const APPS: [(&[u8], i32); 5] = [(b"Library", 1), (b"Files", 0), (b"Plugins", 2), (b"Transfer", 4), (b"Settings", 5)];
+// Launcher icons, in TILES order: English and Vietnamese label, open_home destination (DSN_HOME_*).
+const APPS: [(&str, &str, i32); 5] = [
+    ("Library", "Thư viện", 1),
+    ("Files", "Tệp", 0),
+    ("Plugins", "Plugin", 2),
+    ("Transfer", "Truyền", 4),
+    ("Settings", "Cài đặt", 5),
+];
 const NAPPS: i32 = APPS.len() as i32;
+
+// The firmware's menu language, read once at start: leaving Settings starts the app again.
+static VIETNAMESE: AtomicBool = AtomicBool::new(false);
+
+// The text in the menu language; English for any language but Vietnamese.
+fn tr(en: &'static str, vi: &'static str) -> &'static [u8] {
+    if VIETNAMESE.load(Relaxed) { vi.as_bytes() } else { en.as_bytes() }
+}
 
 // The book to continue: the first row of the recents shelf.
 struct Home {
@@ -212,6 +227,12 @@ impl Stats {
                     b.title[b.tlen] = c;
                     b.tlen += 1;
                 }
+                // A cut inside a letter: drop the part of it that fitted.
+                if let Err(e) = core::str::from_utf8(&b.title[..b.tlen]) {
+                    if e.error_len().is_none() {
+                        b.tlen = e.valid_up_to();
+                    }
+                }
                 self.books[i] = b;
                 i
             }
@@ -317,18 +338,18 @@ impl S {
     }
 }
 
-// "45m", "5h 45m", "123h"
+// "45m", "5h 45m", "123h"; "45 phút", "5h 45p", "123h"
 fn dur(secs: u32) -> S {
     let (h, m) = (secs / 3600, secs / 60 % 60);
     match h {
-        0 => S::new().n(m).s(b"m"),
-        1..=99 => S::new().n(h).s(b"h ").n(m).s(b"m"),
+        0 => S::new().n(m).s(tr("m", " phút")),
+        1..=99 => S::new().n(h).s(b"h ").n(m).s(tr("m", "p")),
         _ => S::new().n(h).s(b"h"),
     }
 }
 
 fn days(n: u32) -> S {
-    S::new().n(n).s(if n == 1 { b" day" } else { b" days" })
+    S::new().n(n).s(if n == 1 { tr(" day", " ngày") } else { tr(" days", " ngày") })
 }
 
 fn text(x: i32, y: i32, w: i32, h: i32, s: &[u8], font: i32, align: i32, flags: i32) {
@@ -390,10 +411,10 @@ impl Ui {
             0 => {
                 let (cur, _) = st.streaks();
                 let t: [(&[u8], S); 4] = [
-                    (b"Today", dur(st.day[DAYS - 1])),
-                    (b"Last 7 days", dur(week.iter().sum())),
-                    (b"Streak", days(cur)),
-                    (b"Total time", dur(st.total)),
+                    (tr("Today", "Hôm nay"), dur(st.day[DAYS - 1])),
+                    (tr("Last 7 days", "7 ngày qua"), dur(week.iter().sum())),
+                    (tr("Streak", "Liên tiếp"), days(cur)),
+                    (tr("Total time", "Tổng thời gian"), dur(st.total)),
                 ];
                 self.tiles(y, draw, t)
             }
@@ -406,7 +427,7 @@ impl Ui {
                 if !draw {
                     return h;
                 }
-                self.card(x, y, w, h, S::new().s(b"Last ").n(cols as u32).s(b" weeks").get());
+                self.card(x, y, w, h, S::new().s(tr("Last ", "")).n(cols as u32).s(tr(" weeks", " tuần qua")).get());
                 let shade = |cx: i32, cy: i32, level: i32| match level {
                     0 => dsn_stroke(cx, cy, cell, cell, LIGHT, 1, 0, 0),
                     l => dsn_fill(cx, cy, cell, cell, [LIGHT, DARK, BLACK][l as usize - 1]),
@@ -439,7 +460,7 @@ impl Ui {
                 if !draw {
                     return h;
                 }
-                self.card(x, y, w, h, b"Last 7 days (minutes)");
+                self.card(x, y, w, h, tr("Last 7 days (minutes)", "7 ngày qua (phút)"));
                 let max = week.iter().copied().max().unwrap_or(0).max(1);
                 let cw = inner / 7;
                 let base = top + ls + ah;
@@ -451,7 +472,7 @@ impl Ui {
                         text(cx, base - bh - ls, cw, ls, S::new().n(secs / 60).get(), SMALL, CENTER, 0);
                     }
                     let name = (wd as usize + 1 + k) % 7 * 2;
-                    text(cx, base + 4, cw, ls, &b"SuMoTuWeThFrSa"[name..name + 2], SMALL, CENTER, 0);
+                    text(cx, base + 4, cw, ls, &tr("SuMoTuWeThFrSa", "CNT2T3T4T5T6T7")[name..name + 2], SMALL, CENTER, 0);
                 }
                 dsn_line(x + PAD, base, x + w - PAD, base, 1, DARK);
                 h
@@ -463,7 +484,7 @@ impl Ui {
                 if !draw {
                     return h;
                 }
-                self.card(x, y, w, h, b"Time of day");
+                self.card(x, y, w, h, tr("Time of day", "Giờ đọc trong ngày"));
                 let max = st.hour.iter().copied().max().unwrap_or(0).max(1);
                 let cw = inner / 24;
                 let left = x + (w - 24 * cw) / 2;
@@ -486,7 +507,7 @@ impl Ui {
                 if n == 0 || !draw {
                     return if n == 0 { 0 } else { h };
                 }
-                self.card(x, y, w, h, b"Most read");
+                self.card(x, y, w, h, tr("Most read", "Đọc nhiều nhất"));
                 let mut picked = [usize::MAX; 3];
                 for k in 0..n {
                     let mut best = usize::MAX;
@@ -500,7 +521,7 @@ impl Ui {
                     let ry = top + k as i32 * row;
                     let time = dur(b.secs);
                     let tw = text_w(time.get(), SMALL, 0) + 8;
-                    let title: &[u8] = if b.tlen > 0 { &b.title[..b.tlen] } else { b"Untitled" };
+                    let title: &[u8] = if b.tlen > 0 { &b.title[..b.tlen] } else { tr("Untitled", "Không có tiêu đề") };
                     text(x + PAD, ry, inner - tw, lb, title, BODY, LEFT, 0);
                     text(x + w - PAD - tw, ry, tw, lb, time.get(), SMALL, RIGHT, 0);
                     let top_secs = st.books[picked[0]].secs;
@@ -514,10 +535,10 @@ impl Ui {
                 let (_, best) = st.streaks();
                 let tenths = st.progress_bp / 1000; // 10000 bp = one whole book
                 let t: [(&[u8], S); 4] = [
-                    (b"Sessions", S::new().n(st.sessions)),
-                    (b"Average session", dur(st.total / st.sessions.max(1))),
-                    (b"Best streak", days(best)),
-                    (b"Books' worth read", S::new().n(tenths / 10).s(b".").n(tenths % 10)),
+                    (tr("Sessions", "Số phiên đọc"), S::new().n(st.sessions)),
+                    (tr("Average session", "Trung bình mỗi phiên"), dur(st.total / st.sessions.max(1))),
+                    (tr("Best streak", "Chuỗi ngày dài nhất"), days(best)),
+                    (tr("Books' worth read", "Quy đổi ra số sách"), S::new().n(tenths / 10).s(tr(".", ",")).n(tenths % 10)),
                 ];
                 self.tiles(y, draw, t)
             }
@@ -619,9 +640,9 @@ impl Ui {
     fn stats(&self, st: &Stats) {
         let (cur, _) = st.streaks();
         let t: [(&[u8], S); 3] = [
-            (b"Today", dur(st.day[DAYS - 1])),
-            (b"7 days", dur(st.day[DAYS - 7..].iter().sum())),
-            (b"Streak", days(cur)),
+            (tr("Today", "Hôm nay"), dur(st.day[DAYS - 1])),
+            (tr("7 days", "7 ngày"), dur(st.day[DAYS - 7..].iter().sum())),
+            (tr("Streak", "Liên tiếp"), days(cur)),
         ];
         let (y, _) = self.rows();
         let cw = (self.w - 2 * G) / 3;
@@ -641,7 +662,7 @@ impl Ui {
     fn icons(&self, sel: i32) {
         let (_, y) = self.rows();
         let cw = (self.w - 2 * G) / NAPPS;
-        for (i, (label, _)) in APPS.iter().enumerate() {
+        for (i, &(en, vi, _)) in APPS.iter().enumerate() {
             let cx = G + i as i32 * cw;
             let x = cx + (cw - TILE) / 2;
             let on = sel == i as i32;
@@ -649,7 +670,7 @@ impl Ui {
             if on {
                 dsn_stroke(x - 6, y - 6, TILE + 12, TILE + 12, BLACK, 3, 20, 15);
             }
-            text(cx, y + TILE + 6, cw, self.ls, label, SMALL, CENTER, if on { BOLD } else { 0 });
+            text(cx, y + TILE + 6, cw, self.ls, tr(en, vi), SMALL, CENTER, if on { BOLD } else { 0 });
         }
     }
 
@@ -664,10 +685,14 @@ impl Ui {
                 self.book(home, home.ring && stop == 0);
             } else {
                 let y = (self.top() + self.rows().0) / 2 - self.lb;
-                dsn_text_box(x, y, w, 2 * self.lb, b"No books yet. Send one with Transfer, or pick one in Files.", BODY, CENTER, 2, 0);
+                let none = tr(
+                    "No books yet. Send one with Transfer, or pick one in Files.",
+                    "Chưa có sách. Gửi sách ở mục Truyền hoặc chọn trong mục Tệp.",
+                );
+                dsn_text_box(x, y, w, 2 * self.lb, none, BODY, CENTER, 2, 0);
             }
             if st.err == ERR_UNAVAILABLE {
-                text(x, self.rows().0, w, ls, b"Reading stats need newer firmware.", SMALL, CENTER, 0);
+                text(x, self.rows().0, w, ls, tr("Reading stats need newer firmware.", "Cần firmware mới hơn để xem thống kê đọc."), SMALL, CENTER, 0);
             } else {
                 self.stats(st);
             }
@@ -688,9 +713,9 @@ impl Ui {
         }
         // Back, confirm, previous, next.
         dsn_button_hints(match (page, home.has_book()) {
-            (0, true) => b"Resume\nOpen\nPrev\nNext",
-            (0, false) => b"\nOpen\nPrev\nNext",
-            _ => b"Home\n\nPrev\nNext",
+            (0, true) => tr("Resume\nOpen\nPrev\nNext", "Đọc tiếp\nMở\nTrước\nSau"),
+            (0, false) => tr("\nOpen\nPrev\nNext", "\nMở\nTrước\nSau"),
+            _ => tr("Home\n\nPrev\nNext", "Trang chủ\n\nTrước\nSau"),
         });
         pages
     }
@@ -706,13 +731,15 @@ fn page_of(stop: i32) -> i32 {
 fn open(home: &Home, stop: i32) {
     match stop {
         0 if home.has_book() => dsn_open_book(home.field(0)),
-        s if (1..=NAPPS).contains(&s) => dsn_open_home(APPS[s as usize - 1].1),
+        s if (1..=NAPPS).contains(&s) => dsn_open_home(APPS[s as usize - 1].2),
         _ => 0,
     };
 }
 
 #[no_mangle]
 pub extern "C" fn main() -> i32 {
+    let mut code = [0u8; 8]; // "VI" from the firmware, BCP 47 elsewhere
+    VIETNAMESE.store(dsn_locale(&mut code) >= 2 && code[..2].eq_ignore_ascii_case(b"vi"), Relaxed);
     // dsn_clock_t: u16 year, month, day, ... in local time.
     let mut c = [0u8; 8];
     let year = if dsn_clock(&mut c) >= 0 { c[0] as u32 | (c[1] as u32) << 8 } else { 0 };

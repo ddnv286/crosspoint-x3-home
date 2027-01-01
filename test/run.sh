@@ -26,4 +26,17 @@ run long ''; has "long title, no cover: three lines" 'x90 | The Strange'
 run empty ''; has "no books" 'No books yet'; run empty c; has "no books: confirm opens the focused icon" 'launch home 1'
 run empty c; hasnt "no books: confirm opens nothing" 'launch reader'
 run nohistory ''; has "no history: zero" '0m'; has "no history: streak" '0 days'
+# The firmware reports its language codes in capitals.
+V=DESSEN_LOCALE=VI
+run normal '' $V; has "vi: today" '32 phút'; has "vi: seven days" '4h 10p'; has "vi: streak" '6 ngày'
+for t in 'Hôm nay' '7 ngày' 'Liên tiếp' 'Thư viện' 'Tệp' 'Plugin' 'Truyền' 'Cài đặt'; do has "vi: $t" "$t"; done
+hasnt "vi: no English stats" 'Today'; hasnt "vi: no English icons" 'Library'
+run normal nnnnnn $V; has "vi: charts" '7 ngày qua (phút)'; has "vi: weekday" 'CN'; hasnt "vi: no English charts" 'Last 7 days'
+run normal nnnnnnn $V; has "vi: more charts" 'Đọc nhiều nhất'; has "vi: totals" 'Số phiên đọc'
+run empty '' $V; has "vi: no books" 'Chưa có sách'
+run normal '' DESSEN_LOCALE=EN; has "en: today" 'Today'
+run normal '' DESSEN_LOCALE=FR; has "other language: English" 'Today'
+# A title is cut at 80 bytes, which must not leave half a letter.
+run vititle nnnnnnn $V; has "vi title in charts" 'aaĐường'
+if iconv -f UTF-8 -t UTF-8 <<<"$out" >/dev/null 2>&1; then echo "ok   vi title: whole letters"; else echo "FAIL vi title: half a letter"; fail=1; fi
 exit $fail
