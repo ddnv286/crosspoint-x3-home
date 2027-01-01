@@ -1,0 +1,262 @@
+From fe81c1526a214176dbfe7a52c14edc5c346680d9 Mon Sep 17 00:00:00 2001
+From: Vinh Dang <25930772+ddnv286@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:04:37 +0700
+Subject: [PATCH 1/2] feat: cache the home app's cover without PSRAM
+
+A loaded app leaves no room for a cover decode on boards without PSRAM, so
+the launcher makes the current book's 360 px thumbnail before it loads the
+app, and bookCover() returns only a cached one. The recent entry's cover is
+cleared during the decode, so a crash in it cannot repeat on every Home.
+
+Installed and running on an Xteink X3.
+---
+ src/activities/plugins/CrosspointServices.cpp | 50 ++++++++++++-------
+ src/activities/plugins/CrosspointServices.h   |  2 +
+ src/activities/plugins/DessenAppActivity.cpp  | 42 ++++++++++++++++
+ src/activities/plugins/DessenAppActivity.h    |  3 ++
+ test/test_dessen_home_cover.py                | 33 ++++++++++++
+ 5 files changed, 113 insertions(+), 17 deletions(-)
+ create mode 100644 test/test_dessen_home_cover.py
+
+diff --git a/src/activities/plugins/CrosspointServices.cpp b/src/activities/plugins/CrosspointServices.cpp
+index 68fa536..bf87911 100644
+--- a/src/activities/plugins/CrosspointServices.cpp
++++ b/src/activities/plugins/CrosspointServices.cpp
+@@ -26,6 +26,7 @@
+ #include <WiFi.h>
+ #include <WifiCredentialStore.h>
+ #include <WolfsslCrypto.h>  // freeink::content::WolfsslCrypto
++#include <Xtc.h>
+ #include <sdk/dessen_abi.h>
+ #include <strings.h>
+ #include <time.h>
+@@ -488,32 +489,44 @@ static int packPlaceholderCover(uint8_t* out, uint32_t cap, int w, int h) {
+ // {u16 w, u16 h} then the packed MSB-first rows (the dsn_bitmap BW format).
+ // Generates and caches the thumbnail on first use (the slow part — decoding the
+ // cover image), so apps request one per redraw. A book with no usable cover
+-// gets the firmware's placeholder, so it never returns 0 for a real book. PSRAM
+-// only: the decode/scale buffers are too large for a C3's internal RAM.
++// gets the firmware's placeholder, so it never returns 0 for a real book.
++// Without PSRAM an app leaves no room for the decode: only a thumbnail already
++// cached at this height is served (DessenAppActivity::prepareHomeCover() makes
++// the home launcher's), and DSN_ERR_UNAVAILABLE otherwise.
+ int CrosspointServices::bookCover(const char* path, uint32_t height, uint8_t* out, uint32_t cap) {
+-#ifndef BOARD_HAS_PSRAM
+-  (void)path, (void)height, (void)out, (void)cap;
+-  return DSN_ERR_UNAVAILABLE;  // covers need PSRAM for the decode/scale buffers
+-#else
+   if (resolve(path, DSN_BOOK_PATH_MAX)) return DSN_ERR_INVALID;
+   const std::string full(path);
+   if (height < 16 || height > 512) return DSN_ERR_INVALID;
+-  const int ph = static_cast<int>(height), pw = ph * 2 / 3;  // placeholder size (book aspect)
+-  if (!FsHelpers::hasReflowableBookExtension(full)) return packPlaceholderCover(out, cap, pw, ph);
++#ifdef BOARD_HAS_PSRAM
++  const auto noCover = [&]() -> int {
++    const int ph = static_cast<int>(height);
++    return packPlaceholderCover(out, cap, ph * 2 / 3, ph);  // book aspect
++  };
++  if (!FsHelpers::hasReflowableBookExtension(full)) return noCover();
+   Epub epub(full, "/.crosspoint");
+   const std::string thumb = epub.getThumbBmpPath(static_cast<int>(height));
+   if (!Storage.exists(thumb.c_str())) {  // decode + cache on first use (slow)
+     const bool cacheLoaded = epub.load(false, true);
+     if (!(cacheLoaded ? epub.generateThumbBmp(static_cast<int>(height))
+                       : epub.generateThumbBmpFromSource(static_cast<int>(height))))
+-      return packPlaceholderCover(out, cap, pw, ph);  // no cover image in this book
++      return noCover();  // no cover image in this book
++  }
++#else
++  const auto noCover = []() -> int { return DSN_ERR_UNAVAILABLE; };
++  std::string thumb;
++  if (FsHelpers::hasReflowableBookExtension(full)) {
++    thumb = Epub(full, "/.crosspoint").getThumbBmpPath(static_cast<int>(height));
++  } else if (FsHelpers::hasXtcExtension(full)) {
++    thumb = Xtc(full, "/.crosspoint").getThumbBmpPath(static_cast<int>(height));
+   }
++  if (thumb.empty() || !Storage.exists(thumb.c_str())) return noCover();
++#endif
+   HalFile file;
+-  if (!Storage.openFileForRead("DSN", thumb, file)) return packPlaceholderCover(out, cap, pw, ph);
++  if (!Storage.openFileForRead("DSN", thumb, file)) return noCover();
+   Bitmap bmp(file);
+-  if (bmp.parseHeaders() != BmpReaderError::Ok) return packPlaceholderCover(out, cap, pw, ph);
++  if (bmp.parseHeaders() != BmpReaderError::Ok) return noCover();
+   const int w = bmp.getWidth(), h = bmp.getHeight();
+-  if (w <= 0 || h <= 0) return packPlaceholderCover(out, cap, pw, ph);
++  if (w <= 0 || h <= 0) return noCover();
+   const uint32_t stride = (static_cast<uint32_t>(w) + 7) / 8;
+   const uint32_t need = 4 + stride * static_cast<uint32_t>(h);
+   if (need > cap) return DSN_ERR_TOO_BIG;
+@@ -524,18 +537,21 @@ int CrosspointServices::bookCover(const char* path, uint32_t height, uint8_t* ou
+   uint8_t* px = out + 4;
+   memset(px, 0, stride * static_cast<uint32_t>(h));
+   static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+-  std::vector<uint8_t> gray(w), rowbuf(static_cast<size_t>(w) * 4 + 16);
++  const size_t rowBytes = static_cast<size_t>(w) * 5 + 16;  // a gray row, then the file's row
++  const auto gray = makeUniqueNoThrow<uint8_t[]>(rowBytes);
++  if (!gray) {
++    LOG_ERR("DSN", "OOM: %u bytes of cover rows", static_cast<unsigned>(rowBytes));
++    return noCover();
++  }
+   for (int y = 0; y < h; ++y) {
+     // A mid-image row failure would otherwise return a half-zeroed bitmap as
+-    // complete; fall back to the placeholder like every other failure here.
+-    if (bmp.readRowGray(y, gray.data(), rowbuf.data()) != BmpReaderError::Ok)
+-      return packPlaceholderCover(out, cap, pw, ph);
++    // complete, so treat it as no cover like every other failure here.
++    if (bmp.readRowGray(y, gray.get(), gray.get() + w) != BmpReaderError::Ok) return noCover();
+     uint8_t* line = px + static_cast<uint32_t>(y) * stride;
+     for (int x = 0; x < w; ++x)
+       if (gray[x] < BAYER[y & 3][x & 3] * 16 + 8) line[x >> 3] |= 0x80 >> (x & 7);  // dark -> black bit
+   }
+   return static_cast<int>(need);
+-#endif
+ }
+ 
+ // ---- crypto ----
+diff --git a/src/activities/plugins/CrosspointServices.h b/src/activities/plugins/CrosspointServices.h
+index 2f130c4..13c059c 100644
+--- a/src/activities/plugins/CrosspointServices.h
++++ b/src/activities/plugins/CrosspointServices.h
+@@ -56,6 +56,8 @@ class CrosspointServices : public dessen::Services {
+   int recents(char* out, uint32_t cap) override;
+   int recentShelf(uint32_t first, uint32_t count, char* out, uint32_t cap) override;
+   int bookProgress(const char* path) override;
++  // Cover height prepared for the home launcher's current book on boards without PSRAM.
++  static constexpr int HOME_COVER_HEIGHT = 360;
+   int bookCover(const char* path, uint32_t height, uint8_t* out, uint32_t cap) override;
+   int wifiConnectStart() override;
+ 
+diff --git a/src/activities/plugins/DessenAppActivity.cpp b/src/activities/plugins/DessenAppActivity.cpp
+index 2e89c42..222edbc 100644
+--- a/src/activities/plugins/DessenAppActivity.cpp
++++ b/src/activities/plugins/DessenAppActivity.cpp
+@@ -1,18 +1,24 @@
+ #if CROSSPOINT_DESSEN_APPS
+ #include "DessenAppActivity.h"
+ 
++#include <Epub.h>
+ #include <FontCacheManager.h>
++#include <FsHelpers.h>
+ #include <GfxRenderer.h>
+ #include <HalStorage.h>
++#include <I18n.h>
+ #include <Logging.h>
+ #include <Memory.h>
++#include <Xtc.h>
+ #include <esp_random.h>
+ #include <sdk/dessen_abi.h>  // DSN_HOME_*
+ 
+ #include <utility>
+ 
+ #include "MappedInputManager.h"
++#include "RecentBooksStore.h"
+ #include "activities/util/KeyboardEntryActivity.h"
++#include "components/UITheme.h"
+ #include "components/UiAppHelpers.h"
+ 
+ namespace fui = freeink::ui;
+@@ -86,11 +92,47 @@ bool DessenAppActivity::loadApp() {
+   return true;
+ }
+ 
++#ifndef BOARD_HAS_PSRAM
++// Caches the current book's cover at HOME_COVER_HEIGHT for bookCover(). A loaded app
++// leaves no room for the decode, so it has to happen before loadApp().
++void DessenAppActivity::prepareHomeCover() {
++  constexpr int height = CrosspointServices::HOME_COVER_HEIGHT;
++  for (const RecentBook& recent : RECENT_BOOKS.getBooks()) {
++    if (!Storage.exists(recent.path.c_str())) continue;  // recentShelf() skips it too
++    const RecentBook book = recent;                      // updateBook() below rewrites the entry
++    if (book.coverBmpPath.empty()) return;               // no usable cover, or its decode crashed
++    const auto beginDecode = [&] {
++      GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
++      if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
++      // Cleared first: a crash in the decode would otherwise repeat on every Home.
++      // Opening the book again restores it.
++      RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
++    };
++    bool made = false;
++    if (FsHelpers::hasReflowableBookExtension(book.path)) {
++      Epub epub(book.path, "/.crosspoint");
++      if (Storage.exists(epub.getThumbBmpPath(height).c_str())) return;
++      beginDecode();
++      const bool cacheLoaded = epub.load(false, true);
++      made = cacheLoaded ? epub.generateThumbBmp(height) : epub.generateThumbBmpFromSource(height);
++    } else if (FsHelpers::hasXtcExtension(book.path)) {
++      Xtc xtc(book.path, "/.crosspoint");
++      if (Storage.exists(xtc.getThumbBmpPath(height).c_str())) return;
++      beginDecode();
++      made = xtc.load() && xtc.generateThumbBmp(height);
++    }
++    if (made) RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
++    return;
++  }
++}
++#endif
++
+ void DessenAppActivity::onEnter() {
+   Activity::onEnter();
+   {
+     RenderLock lock;
+ #ifndef BOARD_HAS_PSRAM
++    if (homeLauncher) prepareHomeCover();
+     if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+     LOG_INF("DSN", "Guest allocation headroom: free=%u max_block=%u", static_cast<unsigned>(ESP.getFreeHeap()),
+             static_cast<unsigned>(ESP.getMaxAllocHeap()));
+diff --git a/src/activities/plugins/DessenAppActivity.h b/src/activities/plugins/DessenAppActivity.h
+index 3200a26..f0f9ac1 100644
+--- a/src/activities/plugins/DessenAppActivity.h
++++ b/src/activities/plugins/DessenAppActivity.h
+@@ -35,6 +35,9 @@ class DessenAppActivity final : public Activity {
+   static constexpr uint32_t MAX_APP_MEMORY = 128u * 1024;  // C3: internal RAM only
+ #endif
+ 
++#ifndef BOARD_HAS_PSRAM
++  void prepareHomeCover();
++#endif
+   bool loadApp();
+   // home: the reader pressed Home, so leave as Home does.
+   void leaveApp(bool home = false);
+diff --git a/test/test_dessen_home_cover.py b/test/test_dessen_home_cover.py
+new file mode 100644
+index 0000000..2990f4a
+--- /dev/null
++++ b/test/test_dessen_home_cover.py
+@@ -0,0 +1,33 @@
++import unittest
++from pathlib import Path
++ROOT=Path(__file__).resolve().parents[1]/"src/activities/plugins"
++APP=(ROOT/"DessenAppActivity.cpp").read_text(encoding="utf-8")
++NET=(ROOT/"CrosspointServices.cpp").read_text(encoding="utf-8")
++
++class HomeCoverTests(unittest.TestCase):
++    def test_decoded_before_the_app_takes_its_memory(self):
++        enter=APP.split("void DessenAppActivity::onEnter()",1)[1].split("void DessenAppActivity::leaveApp(",1)[0]
++        self.assertIn("if (homeLauncher) prepareHomeCover();",enter)
++        self.assertLess(enter.index("prepareHomeCover()"),enter.index("releaseSdFontCaches()"))
++        self.assertLess(enter.index("releaseSdFontCaches()"),enter.index("loadApp()"))
++    def test_failed_or_crashed_cover_is_not_retried_on_every_home(self):
++        prepare=APP.split("void DessenAppActivity::prepareHomeCover()",1)[1].split("void DessenAppActivity::onEnter()",1)[0]
++        self.assertIn("if (book.coverBmpPath.empty()) return;",prepare)
++        mark=prepare.index('RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");')
++        restore=prepare.index("if (made) RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);")
++        for decode in ("epub.load(","epub.generateThumbBmp(","xtc.load()"):
++            self.assertLess(mark,prepare.index(decode))
++            self.assertLess(prepare.index(decode),restore)
++    def test_font_caches_are_freed_before_the_decode(self):
++        prepare=APP.split("void DessenAppActivity::prepareHomeCover()",1)[1].split("void DessenAppActivity::onEnter()",1)[0]
++        self.assertLess(prepare.index("GUI.drawPopup("),prepare.index("releaseSdFontCaches()"))
++        self.assertLess(prepare.index("releaseSdFontCaches()"),prepare.index("epub.load("))
++    def test_no_decode_while_an_app_is_loaded_without_psram(self):
++        cover=NET.split("int CrosspointServices::bookCover(",1)[1].split("// ---- crypto ----",1)[0]
++        decode=cover.index("epub.generateThumbBmp(")
++        self.assertGreater(cover.rindex("#ifdef BOARD_HAS_PSRAM",0,decode),cover.rfind("#endif",0,decode))
++        self.assertIn("return DSN_ERR_UNAVAILABLE;",cover)
++        self.assertNotIn("std::vector",cover)
++
++if __name__=="__main__":
++    unittest.main()
+-- 
+2.40.0.windows.1
+
